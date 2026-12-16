@@ -9,6 +9,7 @@ require "uri"
 require_relative "lib/chunked_upload"
 require_relative "lib/file_body"
 require_relative "lib/otp"
+require_relative "lib/pins"
 require_relative "lib/publisher"
 require_relative "lib/session"
 require_relative "lib/slack_notifier"
@@ -21,10 +22,12 @@ class FileServerApp
 
   def initialize(otp: Otp.new(notifier: SlackNotifier.from_env),
                  tokens: TokenStore.new(ENV.fetch("TOKENS_FILE") { File.join(__dir__, "tokens.json") }),
-                 session: Session.from_env)
+                 session: Session.from_env,
+                 pins: Pins.new(ENV.fetch("PINS_FILE") { File.join(__dir__, "pins.json") }))
     @otp = otp
     @tokens = tokens
     @session = session
+    @pins = pins
   end
 
   def call(env)
@@ -68,6 +71,10 @@ class FileServerApp
       return unauthorized unless logged_in?(req) || authenticated?(req)
 
       toggle_publish(req, action)
+    in ["POST", ("/pin" | "/unpin") => action]
+      return unauthorized unless logged_in?(req) || authenticated?(req)
+
+      toggle_pin(req, action)
     in ["GET", "/health"]
       health(req)
     in ["GET", "/"]
@@ -188,6 +195,22 @@ class FileServerApp
   rescue SystemCallError => e
     warn "[publish] #{e.class}: #{e.message}"
     text_response(500, "Could not update demos")
+  end
+
+  # Same names as publishing: reserved files and dotfiles get no controls.
+  def toggle_pin(req, action)
+    raw = req.params["name"].to_s
+    return unprocessable("invalid name") if raw.include?("\0")
+
+    name = File.basename(raw)
+    if action == "/pin"
+      return not_found unless publishable?(name) && File.file?(File.join(files_dir, name))
+
+      @pins.pin(name)
+    else
+      @pins.unpin(name)
+    end
+    redirect("/index")
   end
 
   def publishable?(name)
@@ -455,7 +478,7 @@ class FileServerApp
     return redirect("/login") unless logged_in?(req)
 
     entries = listing_entries
-    body = entries.empty? ? %(<p class="empty">No files uploaded yet.</p>) : timeline_groups(req, entries)
+    body = entries.empty? ? %(<p class="empty">No files uploaded yet.</p>) : pinned_group(req, entries) + timeline_groups(req, entries)
 
     html = <<~HTML
       <!DOCTYPE html>
@@ -523,7 +546,8 @@ class FileServerApp
   # Consecutive entries (already newest first) sharing a month bucket get one
   # sticky marker pill, and each row gets a dot on the timeline rail.
   def timeline_groups(req, entries)
-    entries.chunk_while { |a, b| age_bucket(a[2]) == age_bucket(b[2]) }.map do |group|
+    pinned = @pins.list
+    entries.reject { |name, _, _| pinned.include?(name) }.chunk_while { |a, b| age_bucket(a[2]) == age_bucket(b[2]) }.map do |group|
       range = age_bucket(group.first[2])
       color = bucket_color(range)
       rows = group.map { |name, size, mtime| listing_row(req, name, size, mtime) }.join("\n")
@@ -539,6 +563,24 @@ class FileServerApp
     end.join("\n")
   end
 
+  # Pinned files sit above the timeline, in the order they were pinned (newest
+  # pin first), and leave their place in it.
+  def pinned_group(req, entries)
+    by_name = entries.to_h { |entry| [entry[0], entry] }
+    pinned = @pins.list.filter_map { |name| by_name[name] }
+    return "" if pinned.empty?
+
+    rows = pinned.map { |name, size, mtime| listing_row(req, name, size, mtime) }.join("\n")
+    <<~GROUP
+      <section class="group pinned" style="--marker: var(--accent)">
+      <div class="marker"><span class="pill">Pinned</span></div>
+      <ul class="files">
+      #{rows}
+      </ul>
+      </section>
+    GROUP
+  end
+
   # Names carry a UUID prefix; the prefix is dimmed rather than dropped so the
   # displayed name always matches the stored one — nothing is truncated.
   def listing_row(req, name, size, mtime)
@@ -552,7 +594,7 @@ class FileServerApp
       <li data-name="#{escape_html(rest)}"><span class="rail"></span><a href="#{escape_html(file_url(req, name))}">
       <span class="name">#{label}</span>
       <span class="meta">#{human_size(size)} &middot; #{mtime.strftime("%Y-%m-%d %H:%M")}</span>
-      </a><button type="button" class="copy" data-url="#{escape_html(file_url(req, name))}" aria-label="Copy link to #{escape_html(name)}">Copy</button>#{publish_controls(name) if publishable?(name)}</li>
+      </a><button type="button" class="copy" data-url="#{escape_html(file_url(req, name))}" aria-label="Copy link to #{escape_html(name)}">Copy</button>#{row_actions(name) if publishable?(name)}</li>
     ROW
   end
 
@@ -674,6 +716,22 @@ class FileServerApp
     FORM
   end
 
+  def row_actions(name)
+    %(<div class="actions">#{pin_control(name)}#{publish_controls(name)}</div>)
+  end
+
+  def pin_control(name)
+    pinned = @pins.pinned?(name)
+    action, label, aria = pinned ? ["/unpin", "Unpin", "Unpin"] : ["/pin", "Pin to top", "Pin"]
+
+    <<~FORM
+      <form class="pin" method="post" action="#{action}">
+      <input type="hidden" name="name" value="#{escape_html(name)}">
+      <button type="submit" aria-label="#{aria} #{escape_html(name)}">#{label}</button>
+      </form>
+    FORM
+  end
+
   def demo_url(name)
     base = ENV.fetch("DEMOS_URL", "https://files.grillermo.com").chomp("/")
     "#{base}/#{ERB::Util.url_encode(name)}"
@@ -745,8 +803,9 @@ class FileServerApp
       .login form { display: flex; gap: .5rem; }
       .login input { font: inherit; padding: .4rem .7rem; border: 1px solid var(--line); border-radius: 8px;
                      background: var(--card); color: inherit; }
-      form.publish { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; min-width: 0;
-                     grid-column: 2 / span 2; grid-row: 2; margin: 0; padding: .2rem 0 .8rem; }
+      .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; min-width: 0;
+                 grid-column: 2 / span 2; grid-row: 2; padding: .2rem 0 .8rem; }
+      form.pin, form.publish { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; min-width: 0; margin: 0; }
       a.demo { min-width: 0; color: var(--accent); font-size: .8rem; overflow-wrap: anywhere; }
       @media (min-width: 40rem) { body { padding: 2rem 1.5rem 4rem; } }
     CSS

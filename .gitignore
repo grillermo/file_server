@@ -6,6 +6,7 @@ vendor/bundle/
 files/*
 !files/mcp.html
 tokens.json
+pins.json
 .worktrees/
 demos/
 tmp/

@@ -15,7 +15,7 @@ class AppTest < Minitest::Test
     @dir = Dir.mktmpdir("file_server-test-")
     ENV["FILES_DIR"] = @dir
     @session = Session.new(secret: "s" * 64)
-    @app = FileServerApp.new(session: @session)
+    @app = FileServerApp.new(session: @session, pins: Pins.new(File.join(@dir, "..", "pins-#{File.basename(@dir)}.json")))
   end
 
   def teardown

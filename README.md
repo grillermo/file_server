@@ -57,6 +57,19 @@ curl -X POST https://files.chiq.me/publish -H "Authorization: Bearer $AUTH_TOKEN
 curl -X POST https://files.chiq.me/unpublish -H "Authorization: Bearer $AUTH_TOKEN" -d name=<stored-name>
 ```
 
+## Pinning
+
+"Pin to top" on `/index` moves a file into a "Pinned" section above the timeline
+(newest pin first); "Unpin" puts it back. Pins live in `pins.json` (git-ignored,
+or `$PINS_FILE`). A bearer token works too:
+
+```sh
+curl -X POST https://files.chiq.me/pin -H "Authorization: Bearer $AUTH_TOKEN" -d name=<stored-name>
+curl -X POST https://files.chiq.me/unpin -H "Authorization: Bearer $AUTH_TOKEN" -d name=<stored-name>
+```
+
+## Publishing notes
+
 - The copy does not follow later overwrites of the original; publish again to refresh it.
 - The demos process (`demos.ru`) serves only `GET`/`HEAD /<name>` for files in
   `demos/` and answers 404 to everything else. It listens on 127.0.0.1 only, so
