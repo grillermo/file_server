@@ -63,8 +63,8 @@ class FileServerApp
       start_session(req)
     in ["POST", "/logout"]
       end_session
-    # Cookie-authenticated POSTs rely on SameSite=Strict, which holds only while
-    # files.chiq.me and files.grillermo.com are different registrable domains (a
+    # Cookie-authenticated POSTs rely on SameSite=Lax (no cross-site POSTs), which
+    # holds only while files.chiq.me and files.grillermo.com are different registrable domains (a
     # demo page can't send the cookie). If they ever share one, add an
     # Origin/Sec-Fetch-Site check here.
     in ["POST", ("/publish" | "/unpublish") => action]
@@ -163,11 +163,14 @@ class FileServerApp
     redirect("/index", "set-cookie" => session_cookie)
   end
 
+  # Lax, not Strict: Strict drops the cookie on any navigation that starts on
+  # another site, including the f.chiq.me redirect when f.chiq.me is opened
+  # from outside the browser. Lax still refuses it on cross-site POSTs.
   def session_cookie
     Rack::Utils.set_cookie_header(
       Session::COOKIE,
       value: @session.issue, path: "/", max_age: Session::COOKIE_MAX_AGE,
-      httponly: true, secure: true, same_site: :strict
+      httponly: true, secure: true, same_site: :lax
     )
   end
 

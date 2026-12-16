@@ -82,7 +82,7 @@ class PublishingTest < Minitest::Test
 
     assert_equal 303, status
     assert_equal "/index", headers["location"]
-    %w[httponly secure samesite=strict path=/].each { |flag| assert_includes cookie, flag }
+    %w[httponly secure samesite=lax path=/].each { |flag| assert_includes cookie, flag }
     assert_includes cookie, "max-age=#{Session::COOKIE_MAX_AGE}"
     assert @session.valid?(headers["set-cookie"][/#{Session::COOKIE}=([^;]+)/o, 1])
   end
