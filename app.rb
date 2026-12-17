@@ -5,6 +5,7 @@ require "fileutils"
 require "json"
 require "rack"
 require "securerandom"
+require "time"
 require "uri"
 require_relative "lib/chunked_upload"
 require_relative "lib/file_body"
@@ -285,7 +286,30 @@ class FileServerApp
     # cache in front of it — Cloudflare especially — must revalidate rather
     # than serve the previous release.
     headers = pinned ? { "cache-control" => "no-cache" } : {}
+    record_user_upload(filename) if !pinned && shortcut_token?(req)
     text_response(200, file_url(req, filename), headers)
+  end
+
+  # Uploads sent with AUTH_TOKEN and no name come from the user's Shortcuts;
+  # agents upload with fts_ tokens, and deploy scripts always pin a name. The
+  # last-file skill reads the newest line of this log to find "the file I just
+  # uploaded" among everything else in files/.
+  def shortcut_token?(req)
+    token = bearer_token(req)
+    !token.nil? && Rack::Utils.secure_compare(token, ENV.fetch("AUTH_TOKEN"))
+  end
+
+  def record_user_upload(filename)
+    line = { name: filename, at: Time.now.utc.iso8601 }.to_json
+    File.open(user_uploads_file, "a") { |file| file.puts(line) }
+  rescue SystemCallError => e
+    warn "could not record user upload #{filename}: #{e.message}"
+  end
+
+  def user_uploads_file
+    # Beside files/ by default, so a test's scratch FILES_DIR keeps its log
+    # out of the repo.
+    ENV.fetch("USER_UPLOADS_FILE") { File.join(File.dirname(files_dir), "user_uploads.jsonl") }
   end
 
   # One slice of a file too big for the tunnel; see lib/chunked_upload.rb.

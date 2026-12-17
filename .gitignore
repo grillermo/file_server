@@ -10,3 +10,4 @@ pins.json
 .worktrees/
 demos/
 tmp/
+user_uploads.jsonl

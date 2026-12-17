@@ -14,12 +14,16 @@ class AppTest < Minitest::Test
   def setup
     @dir = Dir.mktmpdir("file_server-test-")
     ENV["FILES_DIR"] = @dir
+    @user_uploads = File.join(@dir, "..", "user_uploads-#{File.basename(@dir)}.jsonl")
+    ENV["USER_UPLOADS_FILE"] = @user_uploads
     @session = Session.new(secret: "s" * 64)
     @app = FileServerApp.new(session: @session, pins: Pins.new(File.join(@dir, "..", "pins-#{File.basename(@dir)}.json")))
   end
 
   def teardown
     ENV.delete("FILES_DIR")
+    ENV.delete("USER_UPLOADS_FILE")
+    FileUtils.rm_f(@user_uploads)
     FileUtils.remove_entry(@dir)
   end
 
@@ -31,7 +35,7 @@ class AppTest < Minitest::Test
     path
   end
 
-  def upload(path, filename, query: "")
+  def upload(path, filename, query: "", token: "test-token")
     file = Rack::Multipart::UploadedFile.new(
       path, "application/octet-stream", true, filename: filename
     )
@@ -39,7 +43,7 @@ class AppTest < Minitest::Test
       "http://files.example/upload#{query}",
       method: "POST",
       params: { "file" => file },
-      "HTTP_AUTHORIZATION" => "Bearer test-token"
+      "HTTP_AUTHORIZATION" => "Bearer #{token}"
     )
     @app.call(env)
   end
@@ -56,6 +60,39 @@ class AppTest < Minitest::Test
 
   def stored(name, content)
     File.write(File.join(@dir, name), content)
+  end
+
+  def user_uploads
+    return [] unless File.exist?(@user_uploads)
+
+    File.readlines(@user_uploads).map { |line| JSON.parse(line)["name"] }
+  end
+
+  # --- user uploads log --------------------------------------------------
+
+  def test_a_shortcut_upload_is_logged_by_its_stored_name
+    _, _, body = upload(write_temp("a.txt", "x"), "photo.png")
+    _, _, body2 = upload(write_temp("b.txt", "y"), "notes.txt")
+
+    assert_equal [body.first.split("/").last, body2.first.split("/").last], user_uploads
+  end
+
+  def test_a_pinned_upload_is_not_logged
+    upload(write_temp("a.txt", "x"), "x", query: "?name=app-manifest.plist")
+    upload(write_temp("b.txt", "y"), "x", query: "?name=report.html&ensure_unique_name=true")
+
+    assert_empty user_uploads
+  end
+
+  def test_an_mcp_token_upload_is_not_logged
+    tokens = TokenStore.new(File.join(@dir, "..", "tokens-#{File.basename(@dir)}.json"))
+    @app = FileServerApp.new(session: @session, tokens: tokens)
+    status, = upload(write_temp("a.txt", "x"), "agent.html", token: tokens.issue("test"))
+
+    assert_equal 200, status
+    assert_empty user_uploads
+  ensure
+    FileUtils.rm_f(File.join(@dir, "..", "tokens-#{File.basename(@dir)}.json"))
   end
 
   # --- files_dir override ----------------------------------------------
