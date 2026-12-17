@@ -181,9 +181,17 @@ class FileServerApp
 
   HTML_EXTENSIONS = %w[.html .htm .xhtml].freeze
 
+  # OTA install pages are opened in Safari on the phone without a login, so
+  # they stay open like RESERVED_NAMES even though they are HTML.
+  INSTALL_PAGE = /\A[\w.-]+-install\.(?:html|htm|xhtml)\z/i
+
   def login_required?(name)
-    safe = File.basename(name)
-    HTML_EXTENSIONS.include?(File.extname(safe).downcase) && !RESERVED_NAMES.include?(safe.downcase)
+    safe = File.basename(name).downcase
+    return false unless HTML_EXTENSIONS.include?(File.extname(safe))
+    return false if RESERVED_NAMES.include?(safe)
+    return false if safe.match?(INSTALL_PAGE)
+
+    true
   end
 
   # The session cookie is SameSite=Lax, and sibling *.chiq.me sites count as
