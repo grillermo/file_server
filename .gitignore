@@ -7,6 +7,7 @@ files/*
 !files/mcp.html
 tokens.json
 pins.json
+kv/
 .worktrees/
 demos/
 tmp/

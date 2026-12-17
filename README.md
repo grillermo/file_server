@@ -68,6 +68,37 @@ curl -X POST https://files.chiq.me/pin -H "Authorization: Bearer $AUTH_TOKEN" -d
 curl -X POST https://files.chiq.me/unpin -H "Authorization: Bearer $AUTH_TOKEN" -d name=<stored-name>
 ```
 
+## Pages need the login
+
+`/files/*.html` (and `.htm`, `.xhtml`) needs the `/index` login, or a bearer token. Without
+it the browser goes to `/login?next=/files/<name>` and comes back to the page afterwards.
+Every other file type stays a plain link, so OTA installs (`.plist`, `.ipa`), images and
+downloads keep working. `files/mcp.html` stays open. Published copies on files.grillermo.com
+need no login and get no state.
+
+## Key-value store
+
+Uploaded pages can keep state in `/kv`, a small JSON store (one file per namespace in
+`kv/`, git-ignored, or `$KV_DIR`). A page on files.chiq.me calls it with a relative
+`fetch`; the session cookie authenticates it, but only from the same origin. Scripts and
+the MCP use a bearer token. A namespace is created by its first write; name it after the
+page. Values are any JSON, up to 256 KB each and 5 MB per namespace.
+
+| Request | Does |
+| --- | --- |
+| `GET /kv` | `{"namespaces": [{"name", "keys"}]}` |
+| `GET /kv/<ns>` | every entry as one object (`{}` when never written) |
+| `POST /kv/<ns>` | writes a JSON object of entries; `?only_new=1` keeps keys already stored (append-only). Answers `{"created", "updated", "entries"}` |
+| `GET /kv/<ns>/<key>` | the value, 404 when missing |
+| `PUT /kv/<ns>/<key>` | stores the JSON body; with `If-None-Match: *` answers 412 instead of overwriting |
+| `DELETE /kv/<ns>/<key>` | 204, or 404 when missing |
+
+Namespaces match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, keys `[A-Za-z0-9._:-]{1,200}`.
+
+```sh
+curl -X PUT https://files.chiq.me/kv/my-page/score -H "Authorization: Bearer $AUTH_TOKEN" -d '{"n": 3}'
+```
+
 ## Publishing notes
 
 - The copy does not follow later overwrites of the original; publish again to refresh it.

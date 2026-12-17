@@ -9,6 +9,7 @@ require "time"
 require "uri"
 require_relative "lib/chunked_upload"
 require_relative "lib/file_body"
+require_relative "lib/kv_api"
 require_relative "lib/otp"
 require_relative "lib/pins"
 require_relative "lib/publisher"
@@ -24,8 +25,10 @@ class FileServerApp
   def initialize(otp: Otp.new(notifier: SlackNotifier.from_env),
                  tokens: TokenStore.new(ENV.fetch("TOKENS_FILE") { File.join(__dir__, "tokens.json") }),
                  session: Session.from_env,
-                 pins: Pins.new(ENV.fetch("PINS_FILE") { File.join(__dir__, "pins.json") }))
+                 pins: Pins.new(ENV.fetch("PINS_FILE") { File.join(__dir__, "pins.json") }),
+                 kv: KvStore.new(ENV.fetch("KV_DIR") { File.join(__dir__, "kv") }))
     @otp = otp
+    @kv = KvApi.new(kv)
     @tokens = tokens
     @session = session
     @pins = pins
@@ -59,7 +62,7 @@ class FileServerApp
     in ["POST", "/auth/verify"]
       verify_otp(req)
     in ["GET", "/login"]
-      serve_login
+      serve_login(req)
     in ["POST", "/auth/session"]
       start_session(req)
     in ["POST", "/logout"]
@@ -82,8 +85,18 @@ class FileServerApp
       serve_index(req)
     in ["GET", "/index"]
       serve_listing(req)
+    # Pages need the /index login (or a bearer token): they can read and write
+    # the key-value store, which trusts the session cookie. Other files stay
+    # plain links, so OTA installs, image embeds and downloads keep working.
     in ["GET" | "HEAD", path] if path.start_with?("/files/")
-      serve_file(path.delete_prefix("/files/"), head: req.request_method == "HEAD")
+      name = path.delete_prefix("/files/")
+      return redirect("/login?#{URI.encode_www_form(next: path)}") if login_required?(name) && !logged_in?(req) && !authenticated?(req)
+
+      serve_file(name, head: req.request_method == "HEAD")
+    in [_, "/kv"] | [_, %r{\A/kv/}]
+      return unauthorized unless authenticated?(req) || (logged_in?(req) && same_origin?(req))
+
+      @kv.call(req)
     else
       not_found
     end
@@ -157,11 +170,37 @@ class FileServerApp
     return text_response(503, "SESSION_SECRET not configured") unless @session.configured?
     return text_response(401, "Invalid or expired code") unless @otp.verify(req.params["code"].to_s.strip)
 
-    session_redirect
+    redirect(local_path(req.params["next"]) || "/index", "set-cookie" => session_cookie)
   end
 
-  def session_redirect
-    redirect("/index", "set-cookie" => session_cookie)
+  # Only a path on this host, so the login can't bounce to another site.
+  def local_path(value)
+    value = value.to_s
+    value if value.match?(%r{\A/[^/\\]}) && !value.match?(/[\r\n]/)
+  end
+
+  HTML_EXTENSIONS = %w[.html .htm .xhtml].freeze
+
+  def login_required?(name)
+    safe = File.basename(name)
+    HTML_EXTENSIONS.include?(File.extname(safe).downcase) && !RESERVED_NAMES.include?(safe.downcase)
+  end
+
+  # The session cookie is SameSite=Lax, and sibling *.chiq.me sites count as
+  # the same site, so a cookie-authenticated /kv call must also come from this
+  # very origin. Browsers send Sec-Fetch-Site and Origin on fetch().
+  def same_origin?(req)
+    site = req.get_header("HTTP_SEC_FETCH_SITE")
+    return false if site && !%w[same-origin none].include?(site)
+
+    origin = req.get_header("HTTP_ORIGIN")
+    return true if origin.nil?
+
+    uri = URI(origin)
+    host = uri.port == uri.default_port ? uri.host : "#{uri.host}:#{uri.port}"
+    host == req.get_header("HTTP_HOST")
+  rescue URI::InvalidURIError
+    false
   end
 
   # Lax, not Strict: Strict drops the cookie on any navigation that starts on
@@ -230,7 +269,8 @@ class FileServerApp
     ENV.fetch("DEMOS_DIR") { File.join(__dir__, "demos") }
   end
 
-  def serve_login
+  def serve_login(req)
+    next_path = local_path(req.params["next"])
     html = <<~HTML
       <!DOCTYPE html>
       <html lang="en">
@@ -246,6 +286,7 @@ class FileServerApp
       <p class="count" id="status">Get a code posted to Slack #otp.</p>
       <button type="button" id="send">Send code</button>
       <form method="post" action="/auth/session">
+      #{%(<input type="hidden" name="next" value="#{Rack::Utils.escape_html(next_path)}">) if next_path}
       <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="123456">
       <button>Log in</button>
       </form>
